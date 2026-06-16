@@ -1,14 +1,13 @@
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { FormProvider, useForm } from "react-hook-form";
-
-import { Interview } from "@/types";
-
-import { CustomBreadCrumb } from "./custom-bread-crumb";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@clerk/clerk-react";
 import { toast } from "sonner";
+
+import { Interview } from "@/types";
+import { CustomBreadCrumb } from "./custom-bread-crumb";
 import { Headings } from "./headings";
 import { Button } from "./ui/button";
 import { Loader, Trash2 } from "lucide-react";
@@ -22,6 +21,7 @@ import {
 } from "./ui/form";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
+
 import { chatSession } from "@/scripts";
 import {
   addDoc,
@@ -36,19 +36,18 @@ interface FormMockInterviewProps {
   initialData: Interview | null;
 }
 
+/* -------------------- FORM SCHEMA -------------------- */
+
 const formSchema = z.object({
-  position: z
-    .string()
-    .min(1, "Position is required")
-    .max(100, "Position must be 100 characters or less"),
+  position: z.string().min(1, "Position is required"),
   description: z.string().min(10, "Description is required"),
-  experience: z.coerce
-    .number()
-    .min(0, "Experience cannot be empty or negative"),
-  techStack: z.string().min(1, "Tech stack must be at least a character"),
+  experience: z.coerce.number().min(0),
+  techStack: z.string().min(1),
 });
 
 type FormData = z.infer<typeof formSchema>;
+
+/* -------------------- COMPONENT -------------------- */
 
 export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
   const form = useForm<FormData>({
@@ -61,105 +60,107 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
   const navigate = useNavigate();
   const { userId } = useAuth();
 
-  const title = initialData
-    ? initialData.position
-    : "Create a new mock interview";
-
-  const breadCrumpPage = initialData ? initialData?.position : "Create";
-  const actions = initialData ? "Save Changes" : "Create";
-  const toastMessage = initialData
-    ? { title: "Updated..!", description: "Changes saved successfully..." }
-    : { title: "Created..!", description: "New Mock Interview created..." };
+  /* -------------------- SAFE AI RESPONSE PARSER -------------------- */
 
   const cleanAiResponse = (responseText: string) => {
-    // Step 1: Trim any surrounding whitespace
-    let cleanText = responseText.trim();
+  if (!responseText || responseText.trim().length === 0) {
+    throw new Error("Empty AI response");
+  }
 
-    // Step 2: Remove any occurrences of "json" or code block symbols (``` or `)
-    cleanText = cleanText.replace(/(json|```|`)/g, "");
+  let cleanText = responseText.trim();
+  cleanText = cleanText.replace(/```json|```|`/gi, "");
 
-    // Step 3: Extract a JSON array by capturing text between square brackets
-    const jsonArrayMatch = cleanText.match(/\[.*\]/s);
-    if (jsonArrayMatch) {
-      cleanText = jsonArrayMatch[0];
-    } else {
-      throw new Error("No JSON array found in response");
-    }
+  console.log("RAW GEMINI RESPONSE:", cleanText);
 
-    // Step 4: Parse the clean JSON text into an array of objects
-    try {
-      return JSON.parse(cleanText);
-    } catch (error) {
-      throw new Error("Invalid JSON format: " + (error as Error)?.message);
-    }
-  };
+  // ❗ Detect incomplete output
+  if (!cleanText.endsWith("]")) {
+    throw new Error("Incomplete JSON response from AI");
+  }
 
-  const generateAiResponse = async (data: FormData) => {
-    const prompt = `
-        As an experienced prompt engineer, generate a JSON array containing 5 technical interview questions along with detailed answers based on the following job information. Each object in the array should have the fields "question" and "answer", formatted as follows:
+  const parsed = JSON.parse(cleanText);
 
-        [
-          { "question": "<Question text>", "answer": "<Answer text>" },
-          ...
-        ]
+  if (!Array.isArray(parsed)) {
+    throw new Error("AI response is not an array");
+  }
 
-        Job Information:
-        - Job Position: ${data?.position}
-        - Job Description: ${data?.description}
-        - Years of Experience Required: ${data?.experience}
-        - Tech Stacks: ${data?.techStack}
+  return parsed;
+};
 
-        The questions should assess skills in ${data?.techStack} development and best practices, problem-solving, and experience handling complex requirements. Please format the output strictly as an array of JSON objects without any additional labels, code blocks, or explanations. Return only the JSON array with questions and answers.
-        `;
 
+  /* -------------------- AI GENERATION -------------------- */
+
+  const generateAiResponse = async (data: FormData, retry = 1): Promise<any[]> => {
+  const prompt = `
+Return ONLY a valid JSON array.
+No markdown. No explanation.
+
+Generate EXACTLY 5 interview questions.
+
+[
+  { "question": "string", "answer": "string" }
+]
+
+Job Position: ${data.position}
+Job Description: ${data.description}
+Experience: ${data.experience}
+Tech Stack: ${data.techStack}
+
+Rules:
+- Keep answers concise
+- Do not cut output
+- End response with ]
+`;
+
+  try {
     const aiResult = await chatSession.sendMessage(prompt);
-    const cleanedResponse = cleanAiResponse(aiResult.response.text());
+    return cleanAiResponse(aiResult.response.text());
+  } catch (error) {
+    if (retry > 0) {
+      console.warn("Retrying Gemini response...");
+      return generateAiResponse(data, retry - 1);
+    }
+    throw error;
+  }
+};
 
-    return cleanedResponse;
-  };
+
+  /* -------------------- SUBMIT HANDLER -------------------- */
 
   const onSubmit = async (data: FormData) => {
     try {
       setLoading(true);
 
+      const aiQuestions = await generateAiResponse(data);
+
       if (initialData) {
-        // update
-        if (isValid) {
-          const aiResult = await generateAiResponse(data);
-
-          await updateDoc(doc(db, "interviews", initialData?.id), {
-            questions: aiResult,
-            ...data,
-            updatedAt: serverTimestamp(),
-          }).catch((error) => console.log(error));
-          toast(toastMessage.title, { description: toastMessage.description });
-        }
+        await updateDoc(doc(db, "interviews", initialData.id), {
+          ...data,
+          questions: aiQuestions,
+          updatedAt: serverTimestamp(),
+        });
+        toast("Updated!", { description: "Changes saved successfully" });
       } else {
-        // create a new mock interview
-        if (isValid) {
-          const aiResult = await generateAiResponse(data);
-
-          await addDoc(collection(db, "interviews"), {
-            ...data,
-            userId,
-            questions: aiResult,
-            createdAt: serverTimestamp(),
-          });
-
-          toast(toastMessage.title, { description: toastMessage.description });
-        }
+        await addDoc(collection(db, "interviews"), {
+          ...data,
+          userId,
+          questions: aiQuestions,
+          createdAt: serverTimestamp(),
+        });
+        toast("Created!", { description: "Mock interview created" });
       }
 
       navigate("/generate", { replace: true });
     } catch (error) {
-      console.log(error);
-      toast.error("Error..", {
-        description: `Something went wrong. Please try again later`,
+      console.error(error);
+      toast.error("AI Error", {
+        description: "Failed to generate interview questions. Try again.",
       });
     } finally {
       setLoading(false);
     }
   };
+
+  /* -------------------- PREFILL FORM -------------------- */
 
   useEffect(() => {
     if (initialData) {
@@ -172,50 +173,44 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
     }
   }, [initialData, form]);
 
+  /* -------------------- UI -------------------- */
+
   return (
     <div className="w-full flex-col space-y-4">
       <CustomBreadCrumb
-        breadCrumbPage={breadCrumpPage}
+        breadCrumbPage={initialData ? initialData.position : "Create"}
         breadCrumpItems={[{ label: "Mock Interviews", link: "/generate" }]}
       />
 
-      <div className="mt-4 flex items-center justify-between w-full">
-        <Headings title={title} isSubHeading />
-
+      <div className="mt-4 flex items-center justify-between">
+        <Headings
+          title={initialData ? initialData.position : "Create a new mock interview"}
+          isSubHeading
+        />
         {initialData && (
-          <Button size={"icon"} variant={"ghost"}>
-            <Trash2 className="min-w-4 min-h-4 text-red-500" />
+          <Button size="icon" variant="ghost">
+            <Trash2 className="text-red-500" />
           </Button>
         )}
       </div>
 
-      <Separator className="my-4" />
-
-      <div className="my-6"></div>
+      <Separator />
 
       <FormProvider {...form}>
         <form
           onSubmit={form.handleSubmit(onSubmit)}
-          className="w-full p-8 rounded-lg flex-col flex items-start justify-start gap-6 shadow-md "
+          className="w-full p-8 rounded-lg flex flex-col gap-6 shadow-md"
         >
           <FormField
             control={form.control}
             name="position"
             render={({ field }) => (
-              <FormItem className="w-full space-y-4">
-                <div className="w-full flex items-center justify-between">
-                  <FormLabel>Job Role / Job Position</FormLabel>
-                  <FormMessage className="text-sm" />
-                </div>
+              <FormItem>
+                <FormLabel>Job Position</FormLabel>
                 <FormControl>
-                  <Input
-                    className="h-12"
-                    disabled={loading}
-                    placeholder="eg:- Full Stack Developer"
-                    {...field}
-                    value={field.value || ""}
-                  />
+                  <Input {...field} disabled={loading} />
                 </FormControl>
+                <FormMessage />
               </FormItem>
             )}
           />
@@ -224,20 +219,12 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
             control={form.control}
             name="description"
             render={({ field }) => (
-              <FormItem className="w-full space-y-4">
-                <div className="w-full flex items-center justify-between">
-                  <FormLabel>Job Description</FormLabel>
-                  <FormMessage className="text-sm" />
-                </div>
+              <FormItem>
+                <FormLabel>Job Description</FormLabel>
                 <FormControl>
-                  <Textarea
-                    className="h-12"
-                    disabled={loading}
-                    placeholder="eg:- describle your job role"
-                    {...field}
-                    value={field.value || ""}
-                  />
+                  <Textarea {...field} disabled={loading} />
                 </FormControl>
+                <FormMessage />
               </FormItem>
             )}
           />
@@ -246,21 +233,12 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
             control={form.control}
             name="experience"
             render={({ field }) => (
-              <FormItem className="w-full space-y-4">
-                <div className="w-full flex items-center justify-between">
-                  <FormLabel>Years of Experience</FormLabel>
-                  <FormMessage className="text-sm" />
-                </div>
+              <FormItem>
+                <FormLabel>Experience (Years)</FormLabel>
                 <FormControl>
-                  <Input
-                    type="number"
-                    className="h-12"
-                    disabled={loading}
-                    placeholder="eg:- 5 Years"
-                    {...field}
-                    value={field.value || ""}
-                  />
+                  <Input type="number" {...field} disabled={loading} />
                 </FormControl>
+                <FormMessage />
               </FormItem>
             )}
           />
@@ -269,43 +247,22 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
             control={form.control}
             name="techStack"
             render={({ field }) => (
-              <FormItem className="w-full space-y-4">
-                <div className="w-full flex items-center justify-between">
-                  <FormLabel>Tech Stacks</FormLabel>
-                  <FormMessage className="text-sm" />
-                </div>
+              <FormItem>
+                <FormLabel>Tech Stack</FormLabel>
                 <FormControl>
-                  <Textarea
-                    className="h-12"
-                    disabled={loading}
-                    placeholder="eg:- React, Typescript..."
-                    {...field}
-                    value={field.value || ""}
-                  />
+                  <Textarea {...field} disabled={loading} />
                 </FormControl>
+                <FormMessage />
               </FormItem>
             )}
           />
 
-          <div className="w-full flex items-center justify-end gap-6">
-            <Button
-              type="reset"
-              size={"sm"}
-              variant={"outline"}
-              disabled={isSubmitting || loading}
-            >
+          <div className="flex justify-end gap-4">
+            <Button type="reset" variant="outline" disabled={loading}>
               Reset
             </Button>
-            <Button
-              type="submit"
-              size={"sm"}
-              disabled={isSubmitting || !isValid || loading}
-            >
-              {loading ? (
-                <Loader className="text-gray-50 animate-spin" />
-              ) : (
-                actions
-              )}
+            <Button type="submit" disabled={!isValid || loading}>
+              {loading ? <Loader className="animate-spin" /> : "Submit"}
             </Button>
           </div>
         </form>

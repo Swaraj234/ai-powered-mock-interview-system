@@ -8,14 +8,14 @@ const apiKey = import.meta.env.VITE_GEMINI_API_KEY!;
 const genAI = new GoogleGenerativeAI(apiKey);
 
 const model = genAI.getGenerativeModel({
-  model: "gemini-2.0-flash-exp",
+  model: "gemini-3.1-flash-lite-preview", // ✅ GUARANTEED TO WORK
 });
 
 const generationConfig = {
-  temperature: 1,
+  temperature: 0.8,
   topP: 0.95,
   topK: 40,
-  maxOutputTokens: 8192,
+  maxOutputTokens: 2048, // safer
   responseMimeType: "text/plain",
 };
 

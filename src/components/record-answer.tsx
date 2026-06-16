@@ -10,10 +10,11 @@ import {
   VideoOff,
   WebcamIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import useSpeechToText, { ResultType } from "react-hook-speech-to-text";
 import { useParams } from "react-router-dom";
 import WebCam from "react-webcam";
+import * as faceapi from "face-api.js";
 import { TooltipButton } from "./tooltip-button";
 import { toast } from "sonner";
 import { chatSession } from "@/scripts";
@@ -36,7 +37,14 @@ interface RecordAnswerProps {
 
 interface AIResponse {
   ratings: number;
-  feedback: string;
+  technical_feedback: string;
+
+  confidence_score: number;
+  eye_contact: string;
+  attention_level: string;
+  speech_speed: string;
+
+  recommendation: string;
 }
 
 export const RecordAnswer = ({
@@ -56,160 +64,244 @@ export const RecordAnswer = ({
   });
 
   const [userAnswer, setUserAnswer] = useState("");
-  const [isAiGenerating, setIsAiGenerating] = useState(false);
   const [aiResult, setAiResult] = useState<AIResponse | null>(null);
+  const [isAiGenerating, setIsAiGenerating] = useState(false);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const webcamRef = useRef<WebCam>(null);
+  const [emotion, setEmotion] = useState<string | null>(null);
+
   const { userId } = useAuth();
   const { interviewId } = useParams();
+
+  /* ---------------- LOAD FACE MODELS ---------------- */
+
+  const loadModels = async () => {
+    await faceapi.nets.tinyFaceDetector.loadFromUri("/models");
+    await faceapi.nets.faceExpressionNet.loadFromUri("/models");
+  };
+
+  useEffect(() => {
+    loadModels();
+  }, []);
+
+  /* ---------------- EMOTION DETECTION ---------------- */
+
+  const detectEmotion = async () => {
+    try {
+      const video = webcamRef.current?.video;
+      if (!video) return;
+
+      const detection = await faceapi
+        .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
+        .withFaceExpressions();
+
+      if (!detection) {
+        setEmotion("no-face");
+        return;
+      }
+
+      const expressions = detection.expressions;
+
+      const dominantEmotion = Object.entries(expressions).reduce((a, b) =>
+        a[1] > b[1] ? a : b
+      )[0];
+
+      setEmotion(dominantEmotion);
+    } catch (error) {
+      console.log("Face detection error:", error);
+    }
+  };
+
+  useEffect(() => {
+    if (!isWebCam) return;
+
+    const interval = setInterval(() => {
+      detectEmotion();
+    }, 2000);
+
+    return () => clearInterval(interval);
+  }, [isWebCam]);
+
+  /* ---------------- SPEECH HANDLING ---------------- */
 
   const recordUserAnswer = async () => {
     if (isRecording) {
       stopSpeechToText();
 
-      if (userAnswer?.length < 30) {
-        toast.error("Error", {
-          description: "Your answer should be more than 30 characters",
+      if (userAnswer.trim().length < 30) {
+        toast.error("Answer too short", {
+          description: "Your answer should be at least 30 characters",
         });
-
         return;
       }
 
-      //   ai result
-      const aiResult = await generateResult(
+      setIsAiGenerating(true);
+
+      const ai = await generateResult(
         question.question,
         question.answer,
         userAnswer
       );
 
-      setAiResult(aiResult);
+      setAiResult(ai);
+      setOpen(true);
+      setIsAiGenerating(false);
     } else {
       startSpeechToText();
     }
   };
 
-  const cleanJsonResponse = (responseText: string) => {
-    // Step 1: Trim any surrounding whitespace
-    let cleanText = responseText.trim();
-
-    // Step 2: Remove any occurrences of "json" or code block symbols (``` or `)
-    cleanText = cleanText.replace(/(json|```|`)/g, "");
-
-    // Step 3: Parse the clean JSON text into an array of objects
-    try {
-      return JSON.parse(cleanText);
-    } catch (error) {
-      throw new Error("Invalid JSON format: " + (error as Error)?.message);
-    }
+  const recordNewAnswer = () => {
+    setUserAnswer("");
+    setAiResult(null);
+    stopSpeechToText();
+    startSpeechToText();
   };
+
+  /* ---------------- AI RESPONSE PARSER ---------------- */
+
+  const cleanJsonResponse = (responseText: string) => {
+    let cleanText = responseText.trim();
+    cleanText = cleanText.replace(/```json|```|`/gi, "");
+    return JSON.parse(cleanText);
+  };
+
+  /* ---------------- AI GENERATION ---------------- */
 
   const generateResult = async (
     qst: string,
     qstAns: string,
     userAns: string
   ): Promise<AIResponse> => {
-    setIsAiGenerating(true);
+
     const prompt = `
-      Question: "${qst}"
-      User Answer: "${userAns}"
-      Correct Answer: "${qstAns}"
-      Please compare the user's answer to the correct answer, and provide a rating (from 1 to 10) based on answer quality, and offer feedback for improvement.
-      Return the result in JSON format with the fields "ratings" (number) and "feedback" (string).
-    `;
+Return ONLY valid JSON.
+
+{
+ "ratings": number,
+ "technical_feedback": string,
+ "confidence_score": number,
+ "eye_contact": string,
+ "attention_level": string,
+ "speech_speed": string,
+ "recommendation": string
+}
+
+Question: "${qst}"
+Correct Answer: "${qstAns}"
+User Answer: "${userAns}"
+Detected Emotion: "${emotion}"
+
+Rules:
+- ratings between 1 and 10
+- confidence_score between 0 and 100
+- eye_contact must be: Good / Moderate / Poor
+- attention_level must be: High / Medium / Low
+- speech_speed must be: Slow / Normal / Fast
+- recommendation must give advice to improve interview performance
+`;
 
     try {
       const aiResult = await chatSession.sendMessage(prompt);
-
-      const parsedResult: AIResponse = cleanJsonResponse(
-        aiResult.response.text()
-      );
-      return parsedResult;
+      return cleanJsonResponse(aiResult.response.text());
     } catch (error) {
-      console.log(error);
-      toast("Error", {
-        description: "An error occurred while generating feedback.",
+      console.error(error);
+
+      toast.error("AI Error", {
+        description: "Failed to generate feedback",
       });
-      return { ratings: 0, feedback: "Unable to generate feedback" };
-    } finally {
-      setIsAiGenerating(false);
+
+      return {
+        ratings: 0,
+        technical_feedback: "Unable to evaluate answer",
+        confidence_score: 0,
+        eye_contact: "Unknown",
+        attention_level: "Unknown",
+        speech_speed: "Unknown",
+        recommendation: "Unable to generate recommendation",
+      };
     }
   };
 
-  const recordNewAnswer = () => {
-    setUserAnswer("");
-    stopSpeechToText();
-    startSpeechToText();
-  };
+  /* ---------------- SAVE TO FIRESTORE ---------------- */
 
   const saveUserAnswer = async () => {
-    setLoading(true);
-
     if (!aiResult) {
+      toast.error("Nothing to save");
       return;
     }
 
-    const currentQuestion = question.question;
-    try {
-      // query the firbase to check if the user answer already exists for this question
+    setLoading(true);
 
-      const userAnswerQuery = query(
+    try {
+      const q = query(
         collection(db, "userAnswers"),
         where("userId", "==", userId),
-        where("question", "==", currentQuestion)
+        where("question", "==", question.question)
       );
 
-      const querySnap = await getDocs(userAnswerQuery);
+      const snap = await getDocs(q);
 
-      // if the user already answerd the question dont save it again
-      if (!querySnap.empty) {
-        console.log("Query Snap Size", querySnap.size);
+      if (!snap.empty) {
         toast.info("Already Answered", {
-          description: "You have already answered this question",
+          description: "You already answered this question",
         });
         return;
-      } else {
-        // save the user answer
-
-        await addDoc(collection(db, "userAnswers"), {
-          mockIdRef: interviewId,
-          question: question.question,
-          correct_ans: question.answer,
-          user_ans: userAnswer,
-          feedback: aiResult.feedback,
-          rating: aiResult.ratings,
-          userId,
-          createdAt: serverTimestamp(),
-        });
-
-        toast("Saved", { description: "Your answer has been saved.." });
       }
 
-      setUserAnswer("");
-      stopSpeechToText();
-    } catch (error) {
-      toast("Error", {
-        description: "An error occurred while generating feedback.",
+      await addDoc(collection(db, "userAnswers"), {
+        mockIdRef: interviewId,
+        question: question.question,
+        correct_ans: question.answer,
+        user_ans: userAnswer,
+
+        rating: aiResult.ratings,
+        technical_feedback: aiResult.technical_feedback,
+
+        confidence_score: aiResult.confidence_score,
+        eye_contact: aiResult.eye_contact,
+        attention_level: aiResult.attention_level,
+        speech_speed: aiResult.speech_speed,
+
+        recommendation: aiResult.recommendation,
+
+        emotion: emotion,
+        userId,
+        createdAt: serverTimestamp(),
       });
-      console.log(error);
+
+      toast.success("Saved successfully");
+
+      setOpen(false);
+      setUserAnswer("");
+      setAiResult(null);
+    } catch (error) {
+      console.error(error);
+      toast.error("Save failed");
     } finally {
       setLoading(false);
-      setOpen(!open);
     }
   };
 
+  /* ---------------- TRANSCRIPT HANDLING ---------------- */
+
   useEffect(() => {
-    const combineTranscripts = results
-      .filter((result): result is ResultType => typeof result !== "string")
-      .map((result) => result.transcript)
+    if (!results.length) return;
+
+    const combined = results
+      .filter((r): r is ResultType => typeof r !== "string")
+      .map((r) => r.transcript)
       .join(" ");
 
-    setUserAnswer(combineTranscripts);
+    setUserAnswer(combined);
   }, [results]);
+
+  /* ---------------- UI ---------------- */
 
   return (
     <div className="w-full flex flex-col items-center gap-8 mt-4">
-      {/* save modal */}
       <SaveModal
         isOpen={open}
         onClose={() => setOpen(false)}
@@ -217,74 +309,65 @@ export const RecordAnswer = ({
         loading={loading}
       />
 
-      <div className="w-full h-[400px] md:w-96 flex flex-col items-center justify-center border p-4 bg-gray-50 rounded-md">
+      <div className="w-full h-[400px] md:w-96 flex items-center justify-center border bg-gray-50 rounded-md">
         {isWebCam ? (
           <WebCam
+            ref={webcamRef}
             onUserMedia={() => setIsWebCam(true)}
             onUserMediaError={() => setIsWebCam(false)}
             className="w-full h-full object-cover rounded-md"
           />
         ) : (
-          <WebcamIcon className="min-w-24 min-h-24 text-muted-foreground" />
+          <WebcamIcon className="w-24 h-24 text-muted-foreground" />
         )}
       </div>
 
-      <div className="flex itece justify-center gap-3">
+      {emotion && (
+        <p className="text-sm text-gray-600">
+          <strong className="capitalize">
+          </strong>
+        </p>
+      )}
+
+      <div className="flex justify-center gap-3">
         <TooltipButton
           content={isWebCam ? "Turn Off" : "Turn On"}
-          icon={
-            isWebCam ? (
-              <VideoOff className="min-w-5 min-h-5" />
-            ) : (
-              <Video className="min-w-5 min-h-5" />
-            )
-          }
+          icon={isWebCam ? <VideoOff /> : <Video />}
           onClick={() => setIsWebCam(!isWebCam)}
         />
 
         <TooltipButton
           content={isRecording ? "Stop Recording" : "Start Recording"}
-          icon={
-            isRecording ? (
-              <CircleStop className="min-w-5 min-h-5" />
-            ) : (
-              <Mic className="min-w-5 min-h-5" />
-            )
-          }
+          icon={isRecording ? <CircleStop /> : <Mic />}
           onClick={recordUserAnswer}
         />
 
         <TooltipButton
           content="Record Again"
-          icon={<RefreshCw className="min-w-5 min-h-5" />}
+          icon={<RefreshCw />}
           onClick={recordNewAnswer}
         />
 
         <TooltipButton
           content="Save Result"
           icon={
-            isAiGenerating ? (
-              <Loader className="min-w-5 min-h-5 animate-spin" />
-            ) : (
-              <Save className="min-w-5 min-h-5" />
-            )
+            isAiGenerating ? <Loader className="animate-spin" /> : <Save />
           }
-          onClick={() => setOpen(!open)}
-          disbaled={!aiResult}
+          onClick={() => setOpen(true)}
+          disabled={!aiResult}
         />
       </div>
 
       <div className="w-full mt-4 p-4 border rounded-md bg-gray-50">
-        <h2 className="text-lg font-semibold">Your Answer:</h2>
+        <h2 className="text-lg font-semibold">Your Answer</h2>
 
-        <p className="text-sm mt-2 text-gray-700 whitespace-normal">
-          {userAnswer || "Start recording to see your ansewer here"}
+        <p className="text-sm mt-2 text-gray-700">
+          {userAnswer || "Start recording to see your answer here"}
         </p>
 
         {interimResult && (
           <p className="text-sm text-gray-500 mt-2">
-            <strong>Current Speech:</strong>
-            {interimResult}
+            <strong>Listening:</strong> {interimResult}
           </p>
         )}
       </div>

@@ -46,7 +46,7 @@ export const Footer = () => {
   return (
     <div className="w-full bg-black text-gray-300 hover:text-gray-100 py-8">
       <Container>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-8">
           {/* First Column: Links */}
           <div>
             <h3 className="font-bold text-lg mb-4">Quick Links</h3>
@@ -88,28 +88,32 @@ export const Footer = () => {
           {/* Fourth Column: Address and Social Media */}
           <div>
             <h3 className="font-bold text-lg mb-4">Contact Us</h3>
-            <p className="mb-4">123 AI Street, Tech City, 12345</p>
+            <p className="mb-4"></p>
             <div className="flex gap-4">
+             
               <SocialLink
-                href="https://facebook.com"
-                icon={<Facebook size={24} />}
-                hoverColor="text-blue-500"
-              />
-              <SocialLink
-                href="https://twitter.com"
-                icon={<Twitter size={24} />}
-                hoverColor="text-blue-400"
-              />
-              <SocialLink
-                href="https://instagram.com"
+                href="https://www.instagram.com/swaraj._.0/"
                 icon={<Instagram size={24} />}
                 hoverColor="text-pink-500"
               />
               <SocialLink
-                href="https://linkedin.com"
+                href="https://www.linkedin.com/in/swaraj-tale-767117251/"
                 icon={<Linkedin size={24} />}
                 hoverColor="text-blue-700"
               />
+            </div>
+          </div>
+            <div>
+            <h3 className="font-bold text-lg mb-4">Created By</h3>
+            <p >Gauri Gadhawale</p>
+            <p >Sakshi Somkuwar</p>
+            <p >Prajwal Chavhan</p>
+            <p >Swaraj Tale</p>
+            <p className="text-bg text-gray-400 mb-3">
+              Final Year Engineering Student
+            </p>
+            <div className="flex gap-4">
+           
             </div>
           </div>
         </div>
