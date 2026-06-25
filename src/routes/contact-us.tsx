@@ -15,7 +15,7 @@ const ContactPage = () => {
           className="w-full border rounded px-4 py-2"
         />
 
-        <input
+         <input
           type="email"
           placeholder="Your Email"
           className="w-full border rounded px-4 py-2"
